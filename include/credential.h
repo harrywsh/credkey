@@ -1,8 +1,9 @@
 #pragma once
+#include <string>
 
 struct Credential {
-    const char* name;
-    const char* username;
-    const char* password;
+    std::string name;
+    std::string username;
+    std::string password;
+    void clear();
 };
-

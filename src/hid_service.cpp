@@ -20,15 +20,15 @@ void HidService::begin() {
 void HidService::execute(HidAction action, const Credential& credential) {
     switch (action) {
         case HidAction::FillUsername:
-            typeText(credential.username);
+            typeText(credential.username.c_str());
             break;
         case HidAction::FillPassword:
-            typeText(credential.password);
+            typeText(credential.password.c_str());
             break;
         case HidAction::FillBoth:
-            typeText(credential.username);
+            typeText(credential.username.c_str());
             sendTab();
-            typeText(credential.password);
+            typeText(credential.password.c_str());
             break;
         case HidAction::None:
             break;

@@ -1,39 +1,7 @@
 #pragma once
-
 #include <cstddef>
-
+#include <cstdint>
 #include "credential_store.h"
 #include "hid_action.h"
-
-class Ui {
-public:
-    explicit Ui(const CredentialStore& store);
-
-    void begin();
-    HidAction update();
-    const Credential& selectedCredential() const;
-
-private:
-    enum class Screen {
-        CredentialList,
-        CredentialDetail,
-        Confirmation,
-        Sent,
-    };
-
-    void render();
-    void renderCredentialList();
-    void renderCredentialDetail();
-    void renderConfirmation();
-    void renderSent();
-    void moveSelection(int direction);
-    bool consumePress();
-
-    const CredentialStore& store_;
-    Screen screen_ = Screen::CredentialList;
-    std::size_t credentialIndex_ = 0;
-    std::size_t actionIndex_ = 0;
-    HidAction pendingAction_ = HidAction::None;
-    bool keyWasDown_ = false;
-    bool dirty_ = true;
-};
+struct UiInput { bool pressed=false,previous=false,next=false,enter=false,back=false,escape=false; char digit=0; };
+class Ui { public: void begin(); UiInput poll(); void showLocked(std::size_t,uint32_t,const char*); void showList(const CredentialStore&,std::size_t); void showDetail(const Credential&,std::size_t); void showConfirmation(const Credential&,HidAction); void showSent(); void showError(const char*); private: void header(const char*,uint16_t); bool keyWasDown_=false; };

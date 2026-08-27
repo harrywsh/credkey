@@ -1,106 +1,121 @@
-# CredKey v0.1
+# CredKey v0.2
 
-CredKey is an experimental UI and USB HID workflow prototype for the M5Stack
-Cardputer ADV. It contains only obvious, hard-coded test credentials.
+CredKey is an experimental encrypted local-vault and USB HID workflow prototype
+for the M5Stack Cardputer ADV.
 
-> **Do not use this prototype with real usernames or passwords.** It has no
-> encryption, secure storage, authentication, or protection against firmware
-> extraction. It deliberately has no Wi-Fi, BLE sync, cloud/password-manager
-> integration, FIDO2, custom cryptography, or persistent secrets.
+> **Use only the included fake data.** Cardputer ADV is not a hardened secure
+> element and this prototype is not suitable for real credentials.
 
-## What it does
+## Features
 
-- Browses three fake credentials on the Cardputer ADV display.
-- Shows each account name and test username (passwords are not displayed).
-- Offers **Fill username**, **Fill password**, and **Fill both**.
-- Requires a separate physical Enter press on a confirmation screen before HID
-  output begins.
-- Never sends Enter/Return after a username or password.
+- PIN-gated local vault using PBKDF2-HMAC-SHA256 and AES-256-GCM from mbedTLS
+- Three encrypted fake/test credentials
+- 120-second inactivity lock and a manual **Lock** action
+- Explicit physical confirmation before every USB HID fill
+- Username, password, or username + Tab + password filling
+- No automatic Enter, networking, BLE, cloud sync, FIDO2, or persistent PIN state
 
-Controls:
+## Demo PIN and first boot
 
-- arrow-marked `;`/`.`/`,`/`/` keys without `Fn`, or `W`/`S`: move
-- `Enter`: select or explicitly confirm HID output
-- `Backspace`: back/cancel
+The demo PIN is **`123456`**. PIN input is numeric, six digits, and masked.
+Backspace removes a digit; the backtick/Escape-labelled key without `Fn` clears
+the entry. Enter attempts unlock only after six digits.
 
-## Requirements
+On first boot, CredKey mounts the internal LittleFS partition. It formats an
+uninitialized filesystem once and records that fact in NVS; later mount failures
+are reported rather than silently erasing a previously initialized vault. If
+`/credkey.vault` does not exist, CredKey copies a pre-encrypted demo vault into it. The
+firmware contains no plaintext credential records and does not rewrite an
+existing vault. Reflashing only the application normally preserves LittleFS;
+erasing flash or replacing the filesystem partition provisions the demo again.
 
-- M5Stack Cardputer ADV and a USB-C **data** cable
-- [Visual Studio Code](https://code.visualstudio.com/)
-- [PlatformIO IDE extension](https://platformio.org/install/ide?install=vscode)
+After three incorrect attempts, retry delays increase from 1 to 32 seconds.
+This state is RAM-only and resets on reboot, so it is not production-grade
+anti-bruteforce protection.
 
-The project pins PlatformIO's Espressif32 platform to `6.7.0` (Arduino-ESP32
-2.0.16) and M5Cardputer to `1.1.1`. M5Cardputer 1.1.1 detects the ADV board and
-uses its TCA8418 keyboard reader automatically.
+## Vault format
+
+All integers are little-endian. The 44-byte header is authenticated as GCM AAD:
+
+| Offset | Size | Meaning |
+|---:|---:|---|
+| 0 | 4 | Magic `CKV2` |
+| 4 | 1 | Format version (`1`) |
+| 5 | 1 | KDF ID (`1` = PBKDF2-HMAC-SHA256) |
+| 6 | 2 | Header size (`44`) |
+| 8 | 4 | PBKDF2 iteration count (`50000` for the demo) |
+| 12 | 16 | Per-vault random salt |
+| 28 | 12 | Per-vault random GCM nonce |
+| 40 | 4 | Ciphertext length |
+| 44 | variable | Ciphertext |
+| end-16 | 16 | GCM authentication tag |
+
+The decrypted demo payload is a bounded length-prefixed binary record list.
+Malformed headers, unsupported versions, filesystem failures, bad PINs, and GCM
+authentication failures never fall back to plaintext interpretation.
+
+The derived 256-bit key exists only inside the crypto operation and is
+explicitly overwritten afterward. PIN, decrypted payload, credential strings,
+and temporary encrypted buffers are explicitly overwritten where practical
+when no longer needed or when the vault locks. The zeroing routine uses volatile
+writes to resist dead-store elimination, but C++ allocator copies and the wider
+runtime still prevent guarantees equivalent to hardened secure hardware.
+
+## Controls
+
+- Numbers: enter PIN
+- `Backspace`: erase PIN digit or go back/cancel
+- backtick/Escape-labelled key without `Fn`: clear PIN
+- arrow-labelled `;`/`.`/`,`/`/` keys without `Fn`, or `W`/`S`: move
+- `Enter`: select, unlock, or explicitly confirm HID output
+- **Lock** in credential details: immediately wipe decrypted state and re-lock
 
 ## Build and upload
 
-1. Install VS Code and the PlatformIO IDE extension.
-2. Choose **File > Open Folder** and open this repository.
-3. Let PlatformIO install the pinned platform and libraries.
-4. Use PlatformIO's **Build** task, or run:
+Install [VS Code](https://code.visualstudio.com/) and the
+[PlatformIO IDE extension](https://platformio.org/install/ide?install=vscode),
+open this folder, then use the PlatformIO Build and Upload tasks. CLI equivalents:
 
-   ```sh
-   pio run
-   ```
+```sh
+pio run
+pio run --target upload
+```
 
-5. Connect the Cardputer ADV through its USB-C port and use PlatformIO's
-   **Upload** task, or run:
+If upload cannot connect, turn the Cardputer ADV off, hold `G0`, connect USB or
+turn it on, release `G0` after detection, and retry. To choose a port explicitly:
 
-   ```sh
-   pio run --target upload
-   ```
+```sh
+pio device list
+pio run --target upload --upload-port /dev/cu.usbmodem101
+```
 
-If upload does not connect, enter download mode: switch the device off, hold
-the `G0` button, connect USB (or switch it on), then release `G0` once the host
-detects it. List ports with `pio device list` and, if necessary, add
-`--upload-port /dev/your-port` to the upload command.
-
-## Serial Monitor
-
-The firmware does not print credential values—or anything else—to Serial.
-Serial Monitor is therefore optional, but can be opened at 115200 baud with:
+Optional Serial Monitor:
 
 ```sh
 pio device monitor --baud 115200
 ```
 
-The USB device may re-enumerate after reset, so the serial port can disappear
-and return under a different name. Close Serial Monitor before uploading if it
-holds the port open.
+CredKey does not log PINs, keys, usernames, passwords, or decrypted vault data.
 
 ## Safe HID test
 
-1. Open a blank, disposable text-editor document on the connected computer.
-2. On CredKey, choose a fake credential and an action.
-3. Put the text cursor in the editor (or, for **Fill both**, in the first of two
-   harmless test fields).
-4. Return to the Cardputer and press Enter on the confirmation screen.
-5. Verify the fake text appears and that CredKey does not press Enter afterward.
+Open a blank disposable text document, unlock with `123456`, select a fake
+credential and fill action, focus the document, then press Enter on CredKey's
+confirmation screen. Verify that no Enter follows the typed value. HID text is
+mapped as a US keyboard layout.
 
-HID follows the host's keyboard layout. These ASCII test values are intended
-for a US keyboard layout; punctuation can differ under another layout.
+## Threat model and limitations
 
-## USB mode notes
+v0.2 primarily protects stored credential plaintext from casual inspection of
+the filesystem. AES-GCM also detects vault tampering before parsing plaintext.
+It does **not** protect against physical flash extraction plus offline PIN
+guessing, malicious/replaced firmware, RAM probing, debug access, sophisticated
+hardware attacks, or a compromised connected computer. The demo PIN is public,
+the retry counter is volatile, secure boot and flash encryption are not enabled,
+and no secure element is used. Continue using fake credentials only.
 
-Cardputer ADV uses an ESP32-S3 native USB connection. USB HID needs the Arduino
-TinyUSB/OTG path, so `platformio.ini` deliberately sets:
+## USB mode
 
-```ini
--DARDUINO_USB_MODE=0
--DARDUINO_USB_CDC_ON_BOOT=1
-```
-
-Do not change `ARDUINO_USB_MODE` to `1`: that selects the ESP32-S3 hardware
-USB-Serial/JTAG path and the Arduino USB HID class will not be available. CDC
-and HID are exposed as a composite native USB device in the selected mode.
-
-## Project layout
-
-```text
-include/                 Models and service interfaces
-src/credential_store.cpp Hard-coded fake test records
-src/ui.cpp               Screen rendering and physical-key state machine
-src/hid_service.cpp      Native USB keyboard output (never Enter)
-src/main.cpp             Hardware setup and application loop
-```
+ESP32-S3 HID requires Arduino TinyUSB/OTG mode. `platformio.ini` therefore
+removes the board default and sets `ARDUINO_USB_MODE=0` with USB CDC enabled.
+Changing it to hardware USB-Serial/JTAG mode disables Arduino USB HID.

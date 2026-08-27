@@ -1,23 +1,40 @@
 #include "credential_store.h"
 
-#include <array>
+#include "secure_memory.h"
 
-namespace {
+namespace { bool readString(const uint8_t*& p, const uint8_t* end, std::string& out) {
+    if (end - p < 2) return false;
+    std::size_t n = p[0] | (std::size_t(p[1]) << 8); p += 2;
+    if (n > 128 || std::size_t(end - p) < n) return false;
+    out.assign(reinterpret_cast<const char*>(p), n); p += n; return true;
+} }
 
-// Deliberately public, fake test data. Never replace these with real secrets.
-constexpr std::array<Credential, 3> kTestCredentials{{
-    {"GitHub Personal", "test.github@example.com", "demo-github-password-123"},
-    {"Google Test", "test.google@example.com", "demo-google-password-456"},
-    {"Homelab", "admin", "demo-homelab-password-789"},
-}};
-
-}  // namespace
+void Credential::clear() { secureClear(name); secureClear(username); secureClear(password); }
 
 std::size_t CredentialStore::size() const {
-    return kTestCredentials.size();
+    return credentials_.size();
 }
 
 const Credential& CredentialStore::at(std::size_t index) const {
-    return kTestCredentials.at(index);
+    return credentials_.at(index);
 }
 
+bool CredentialStore::load(const uint8_t* data, std::size_t length) {
+    clear(); if (length < 1) return false;
+    const uint8_t* p = data; const uint8_t* end = data + length; uint8_t count = *p++;
+    if (!count || count > 16) return false;
+    credentials_.reserve(count);
+    for (uint8_t i = 0; i < count; ++i) {
+        Credential c;
+        if (!readString(p,end,c.name) || !readString(p,end,c.username) || !readString(p,end,c.password)) {
+            c.clear(); clear(); return false;
+        }
+        credentials_.push_back(std::move(c));
+    }
+    if (p != end) { clear(); return false; }
+    return true;
+}
+void CredentialStore::clear() {
+    for (auto& c : credentials_) c.clear();
+    credentials_.clear(); credentials_.shrink_to_fit();
+}
