@@ -11,7 +11,11 @@ USBHIDKeyboard keyboard;
 }  // namespace
 
 void HidService::begin() {
+#ifdef CREDKEY_DEBUG
+    USB.productName("CredKey DEBUG Prototype");
+#else
     USB.productName("CredKey Test Prototype");
+#endif
     USB.manufacturerName("CredKey");
     keyboard.begin();
     USB.begin();

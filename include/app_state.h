@@ -1,2 +1,2 @@
 #pragma once
-enum class AppState { Locked, CredentialList, CredentialDetail, ConfirmFill, Sent, Error };
+enum class AppState { ProvisionNew, ProvisionConfirm, Locked, CredentialList, CredentialDetail, ConfirmFill, Sent, Error };

@@ -25,11 +25,11 @@ bool CredentialStore::load(const uint8_t* data, std::size_t length) {
     if (!count || count > 16) return false;
     credentials_.reserve(count);
     for (uint8_t i = 0; i < count; ++i) {
-        Credential c;
-        if (!readString(p,end,c.name) || !readString(p,end,c.username) || !readString(p,end,c.password)) {
-            c.clear(); clear(); return false;
+        credentials_.emplace_back();
+        Credential& credential = credentials_.back();
+        if (!readString(p,end,credential.name) || !readString(p,end,credential.username) || !readString(p,end,credential.password)) {
+            clear(); return false;
         }
-        credentials_.push_back(std::move(c));
     }
     if (p != end) { clear(); return false; }
     return true;

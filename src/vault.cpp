@@ -6,6 +6,9 @@
 #include "secure_memory.h"
 namespace {
 constexpr char kPath[]="/credkey.vault"; constexpr size_t kHeader=44,kTag=16,kMax=4096;
+constexpr char kTempPath[]="/credkey.vault.tmp";constexpr char kBackupPath[]="/credkey.vault.bak";constexpr uint32_t kNewIterations=200000;
+constexpr uint8_t kLegacyVersion=1;
+constexpr uint8_t kPassphraseVersion=2;
 // Pre-encrypted fake/test seed vault; demo PIN 123456. Neither its plaintext PIN
 // nor plaintext credential records are present in the firmware image.
 const uint8_t kDemo[]={
@@ -20,8 +23,20 @@ VaultStatus Vault::begin(){
   if(previouslyInitialized||!LittleFS.format()||!LittleFS.begin(false)){preferences.end();return VaultStatus::StorageError;}
  }
  preferences.putBool("fs_init",true);preferences.end();
- if(LittleFS.exists(kPath))return VaultStatus::Ready;
- return provision()?VaultStatus::Ready:VaultStatus::Missing;
+ if(!LittleFS.exists(kPath)){
+  if(!provision())return VaultStatus::Missing;
+ }
+ File vault=LittleFS.open(kPath,FILE_READ);
+ uint8_t prefix[5]={};
+ if(!vault||vault.size()<kHeader+kTag||vault.read(prefix,sizeof(prefix))!=sizeof(prefix)){
+  if(vault)vault.close();
+  return VaultStatus::Malformed;
+ }
+ vault.close();
+ if(memcmp(prefix,"CKV2",4)!=0)return VaultStatus::Malformed;
+ if(prefix[4]!=kLegacyVersion&&prefix[4]!=kPassphraseVersion)return VaultStatus::Unsupported;
+ needsSetup_=prefix[4]==kLegacyVersion;
+ return VaultStatus::Ready;
 }
 bool Vault::provision(){File f=LittleFS.open(kPath,FILE_WRITE);if(!f)return false;bool ok=f.write(kDemo,sizeof(kDemo))==sizeof(kDemo);f.close();if(!ok)LittleFS.remove(kPath);return ok;}
 VaultStatus Vault::unlock(const uint8_t* pin,size_t pinLen,CredentialStore& store){
@@ -29,9 +44,46 @@ VaultStatus Vault::unlock(const uint8_t* pin,size_t pinLen,CredentialStore& stor
  if(n<kHeader+kTag||n>kHeader+kMax+kTag){f.close();return VaultStatus::Malformed;}
  std::vector<uint8_t>b(n);if(f.read(b.data(),n)!=n){f.close();secureClear(b);return VaultStatus::StorageError;}f.close();
  if(memcmp(b.data(),"CKV2",4)||b[6]!=kHeader||b[7]){secureClear(b);return VaultStatus::Malformed;}
- if(b[4]!=1||b[5]!=1){secureClear(b);return VaultStatus::Unsupported;}
+ if((b[4]!=kLegacyVersion&&b[4]!=kPassphraseVersion)||b[5]!=1){secureClear(b);return VaultStatus::Unsupported;}
  uint32_t it=le32(b.data()+8),cn=le32(b.data()+40);
- if(it<10000||it>1000000||!cn||n!=kHeader+cn+kTag){secureClear(b);return VaultStatus::Malformed;}
+ if(it<10000||it>1000000||!cn||cn>kMax||cn!=n-kHeader-kTag){secureClear(b);return VaultStatus::Malformed;}
  std::vector<uint8_t>p;bool ok=crypto_.decrypt(pin,pinLen,b.data(),kHeader,b.data()+12,16,it,b.data()+28,12,b.data()+kHeader,cn,b.data()+kHeader+cn,kTag,p);secureClear(b);
- if(!ok)return VaultStatus::AuthenticationFailed;bool parsed=store.load(p.data(),p.size());secureClear(p);return parsed?VaultStatus::Ready:VaultStatus::Malformed;
+ if(!ok)return VaultStatus::AuthenticationFailed;
+ bool parsed=store.load(p.data(),p.size());
+ secureClear(p);
+ return parsed?VaultStatus::Ready:VaultStatus::Malformed;
 }
+bool Vault::needsPassphraseSetup()const{return needsSetup_;}
+bool Vault::writeAtomically(const std::vector<uint8_t>& blob){
+ LittleFS.remove(kTempPath);File f=LittleFS.open(kTempPath,FILE_WRITE);if(!f)return false;bool ok=f.write(blob.data(),blob.size())==blob.size();f.flush();f.close();if(!ok){LittleFS.remove(kTempPath);return false;}
+ f=LittleFS.open(kTempPath,FILE_READ);if(!f||f.size()!=blob.size()){if(f)f.close();LittleFS.remove(kTempPath);return false;}std::vector<uint8_t>check(blob.size());ok=f.read(check.data(),check.size())==check.size()&&memcmp(check.data(),blob.data(),blob.size())==0;f.close();secureClear(check);if(!ok){LittleFS.remove(kTempPath);return false;}
+ LittleFS.remove(kBackupPath);if(LittleFS.exists(kPath)&&!LittleFS.rename(kPath,kBackupPath)){LittleFS.remove(kTempPath);return false;}if(!LittleFS.rename(kTempPath,kPath)){if(LittleFS.exists(kBackupPath))LittleFS.rename(kBackupPath,kPath);return false;}LittleFS.remove(kBackupPath);return true;
+}
+VaultStatus Vault::provisionPassphrase(const uint8_t* pass,size_t passLen){
+ if(!needsSetup_||passLen<12||passLen>64)return VaultStatus::Malformed;
+ const uint8_t legacyPass[]={'1','2','3','4','5','6'};CredentialStore unused;std::vector<uint8_t>legacyBlob;
+ File f=LittleFS.open(kPath,FILE_READ);if(!f)return VaultStatus::Missing;size_t n=f.size();legacyBlob.resize(n);if(n<kHeader+kTag||f.read(legacyBlob.data(),n)!=n){f.close();secureClear(legacyBlob);return VaultStatus::StorageError;}f.close();
+ if(memcmp(legacyBlob.data(),"CKV2",4)!=0||legacyBlob[4]!=kLegacyVersion||legacyBlob[5]!=1||legacyBlob[6]!=kHeader||legacyBlob[7]!=0){secureClear(legacyBlob);return VaultStatus::Malformed;}uint32_t legacyIterations=le32(legacyBlob.data()+8),cipherLength=le32(legacyBlob.data()+40);if(cipherLength>kMax||cipherLength!=n-kHeader-kTag){secureClear(legacyBlob);return VaultStatus::Malformed;}
+ std::vector<uint8_t>plain;if(!crypto_.decrypt(legacyPass,sizeof(legacyPass),legacyBlob.data(),kHeader,legacyBlob.data()+12,16,legacyIterations,legacyBlob.data()+28,12,legacyBlob.data()+kHeader,cipherLength,legacyBlob.data()+kHeader+cipherLength,kTag,plain)){secureClear(legacyBlob);return VaultStatus::AuthenticationFailed;}secureClear(legacyBlob);
+ std::vector<uint8_t>header(kHeader,0);memcpy(header.data(),"CKV2",4);header[4]=kPassphraseVersion;header[5]=1;header[6]=kHeader;header[8]=kNewIterations&0xff;header[9]=(kNewIterations>>8)&0xff;header[10]=(kNewIterations>>16)&0xff;header[11]=(kNewIterations>>24)&0xff;uint32_t length=plain.size();header[40]=length&0xff;header[41]=(length>>8)&0xff;header[42]=(length>>16)&0xff;header[43]=(length>>24)&0xff;
+ if(!crypto_.randomBytes(header.data()+12,16)||!crypto_.randomBytes(header.data()+28,12)){secureClear(plain);secureClear(header);return VaultStatus::StorageError;}
+ std::vector<uint8_t>cipher;uint8_t tag[kTag]={};bool encrypted=crypto_.encrypt(pass,passLen,header.data(),header.size(),header.data()+12,16,kNewIterations,header.data()+28,12,plain.data(),plain.size(),cipher,tag,sizeof(tag));secureClear(plain);if(!encrypted){secureClear(header);return VaultStatus::StorageError;}
+ std::vector<uint8_t>blob;blob.reserve(header.size()+cipher.size()+sizeof(tag));blob.insert(blob.end(),header.begin(),header.end());blob.insert(blob.end(),cipher.begin(),cipher.end());blob.insert(blob.end(),tag,tag+sizeof(tag));secureClear(header);secureClear(cipher);secureZero(tag,sizeof(tag));bool written=writeAtomically(blob);secureClear(blob);if(!written)return VaultStatus::StorageError;
+ needsSetup_=false;return VaultStatus::Ready;
+}
+#ifdef CREDKEY_DEBUG
+VaultDebugInfo Vault::debugInfo()const{
+ VaultDebugInfo info;info.exists=LittleFS.exists(kPath);if(!info.exists)return info;
+ File f=LittleFS.open(kPath,FILE_READ);if(!f)return info;info.size=f.size();uint8_t header[kHeader]={};
+ if(info.size>=kHeader&&f.read(header,kHeader)==kHeader&&memcmp(header,"CKV2",4)==0&&header[6]==kHeader&&header[7]==0){info.headerReadable=true;info.version=header[4];info.iterations=le32(header+8);}f.close();return info;
+}
+VaultCorruptResult Vault::corruptByteForDebug(size_t offset){
+ if(!LittleFS.exists(kPath))return VaultCorruptResult::Missing;
+ File f=LittleFS.open(kPath,"r+");if(!f)return VaultCorruptResult::IoError;
+ const size_t size=f.size();if(offset>=size){f.close();return VaultCorruptResult::InvalidOffset;}
+ if(!f.seek(offset,SeekSet)){f.close();return VaultCorruptResult::IoError;}
+ int value=f.read();if(value<0||!f.seek(offset,SeekSet)){f.close();return VaultCorruptResult::IoError;}
+ const uint8_t changed=static_cast<uint8_t>(value)^0x01;
+ if(f.write(&changed,1)!=1){f.close();return VaultCorruptResult::IoError;}f.flush();f.close();return VaultCorruptResult::Ok;
+}
+#endif
